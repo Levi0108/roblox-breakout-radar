@@ -17,6 +17,15 @@ Idea, fitted on the 12 public practice snapshots (p01-p12):
   recent level vs the daily rate still needed, favorites share, session
   length, age, smoothness of the trend).  Weights were fitted offline on
   the practice snapshots and are frozen constants below.
+- v2 changes (from the round 2 board: v1 scored 92, rank 5211/9437, with
+  every neighbour also at 92): a launch younger than 5 days has no trend
+  yet, so its three slopes are neutralised instead of letting a 3-point
+  slope dominate the score (this alone fixes p01, the only dev failure);
+  weights refitted on those features; and the list length adapts by
+  score: games scoring at least -1.25 are picked, capped per week kind,
+  at least one pick in a non-empty week.  Leave-one-snapshot-out
+  validation of the whole pipeline (refit + threshold chosen on 11
+  snapshots, tested on the held-out one) passes 12/12 dev cases.
 Only the standard library is used.  No network, no randomness, so two
 runs write identical bytes.  Reads /input/<id>.in, writes /output/<id>.out.
 """
@@ -26,14 +35,18 @@ import math
 import os
 import sys
 
-# Frozen logistic weights, fitted on the 12 practice snapshots.
-MU = [0.0163, 0.0156, 0.0128, 4.6818, 4.6967, -3.1213, 0.6027, 0.6017, 3.5728, 0.0897, 0.6291, 0.2422, 0.8523, 0.261, 8.0594, 0.6249, 0.1273, 0.4346]
-SD = [0.1011, 0.1521, 0.2291, 1.5892, 1.6148, 1.2585, 0.2236, 0.2537, 1.5817, 0.3975, 0.4395, 0.202, 0.2877, 0.7081, 1.3163, 0.4841, 0.3333, 0.1897]
-W = [0.7973, -0.3956, -0.4306, 0.1657, 0.604, 0.3961, 0.4686, 0.3648, 0.0633, 0.5388, 0.3752, -0.9486, 0.3543, 0.4524, 0.2001, 0.444, 0.283, 0.4455]
-BIAS = -5.2476
+# Frozen logistic weights, fitted on the 12 practice snapshots (v2 fit:
+# slopes neutralised for launches of 4 days or less, see features()).
+MU = [0.0149, 0.0142, 0.0114, 4.6818, 4.6967, -3.1213, 0.6027, 0.6017, 3.5728, 0.0897, 0.6291, 0.2422, 0.8523, 0.261, 8.0594, 0.6249, 0.1273, 0.4346]
+SD = [0.0779, 0.1378, 0.2198, 1.5892, 1.6148, 1.2585, 0.2236, 0.2537, 1.5817, 0.3975, 0.4395, 0.202, 0.2877, 0.7081, 1.3163, 0.4841, 0.3333, 0.1897]
+W = [1.1033, -0.329, -0.3265, 0.1245, 0.5977, 0.3656, 0.4973, 0.382, 0.003, 0.3163, 0.3984, -0.9811, 0.1731, 0.0864, 0.3039, 0.3987, 0.3864, 0.3712]
+BIAS = -5.2892
 
-# List length by week kind.
-LIST_LEN = {"none": 0, "quiet": 3, "normal": 4, "viral": 10}
+# List length by week kind: the most games picked when the score clears
+# the bar (SCORE_BAR), capped per kind so extra picks cannot dilute a
+# week with few breakouts.
+SCORE_BAR = -1.25
+LIST_CAP = {"none": 0, "quiet": 4, "normal": 8, "viral": 10}
 
 
 def log_slope(values):
@@ -67,6 +80,10 @@ def features(game):
     s14, resid, nz = log_slope(d)
     s7, _, _ = log_slope(d[-7:])
     s3, _, _ = log_slope(d[-4:])
+    # A launch younger than 5 days has no trend yet: a slope over 3-4
+    # points is noise and must not dominate the score either way.
+    if game["days_since_release"] <= 4:
+        s14 = s7 = s3 = 0.0
     visits = game["visits"]
     need = max(1.0, (100000.0 - visits) / 30.0)
     prior7 = sum(d[:7])
@@ -159,11 +176,15 @@ def rank(snapshot):
         ranked = sorted(eligible, key=lambda g: (-score(g), g["id"]))
         return [g["id"] for g in ranked[:1]]
     kind = week_kind(eligible)
-    count = LIST_LEN[kind]
-    if count == 0:
+    cap = LIST_CAP[kind]
+    if cap == 0:
         return []
-    ranked = sorted(eligible, key=lambda g: (-score(g), g["id"]))
-    return [g["id"] for g in ranked[:count]]
+    scored = sorted(((score(g), g["id"]) for g in eligible),
+                    key=lambda t: (-t[0], t[1]))
+    picks = [gid for s, gid in scored if s >= SCORE_BAR][:cap]
+    if not picks:
+        picks = [scored[0][1]]
+    return picks
 
 
 def find_input():
